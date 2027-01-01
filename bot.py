@@ -377,6 +377,16 @@ async def _process_single_image(
         return (1, 1)
 
 
+def _zip_output_path(original: Path, target: Path) -> Path:
+    # All originals are already in the output tree. Reserve their names.
+    candidate = target
+    number = 2
+    while candidate.exists() and not candidate.samefile(original):
+        candidate = target.with_name(f"{target.stem}_{number}{target.suffix}")
+        number += 1
+    return candidate
+
+
 async def _process_zip(
     job_id: str,
     bot: Bot,
@@ -396,7 +406,7 @@ async def _process_zip(
             await _download_file(bot, file_id, src_zip, job_id)
         _store_file(job_id, "input", src_zip)
 
-        extract_dir = td_path / "in"
+        extract_dir = (td_path / "in").resolve()
         out_dir = td_path / "out"
         extract_dir.mkdir(parents=True, exist_ok=True)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -438,13 +448,21 @@ async def _process_zip(
             dst_img_orig = out_dir / rel
             dst_img = Path(output_path_for_source(str(src_img), str(dst_img_orig), cfg, output_format))
             try:
+                dst_img = _zip_output_path(dst_img_orig, dst_img)
                 t_img = time.monotonic()
+                # Encode separately so a failed save leaves the copied original intact.
+                staged = td_path / "converted" / dst_img.name
                 s, d = await asyncio.to_thread(
-                    compress_image_file, str(src_img), str(dst_img), cfg, output_format, quality_level
+                    compress_image_file, str(src_img), str(staged), cfg, output_format, quality_level
                 )
+                # A case-only extension change may refer to the same file on macOS.
+                replacing_original = dst_img.exists()
+                if replacing_original and dst_img != dst_img_orig:
+                    dst_img_orig.rename(dst_img)
+                staged.replace(dst_img)
+                if not replacing_original:
+                    dst_img_orig.unlink()
                 one_elapsed = time.monotonic() - t_img
-                if dst_img != dst_img_orig and dst_img_orig.exists():
-                    dst_img_orig.unlink(missing_ok=True)
                 processed += 1
                 total_src += s
                 total_dst += d
